@@ -39,7 +39,7 @@ def _gone(home, seconds):
     path.write_text(json.dumps({**json.loads(path.read_text()), "since": then}))
     os.utime(path.with_name("viewer-seen"), (then, then))
     note = path.with_name("viewer-gone")  # an earlier check already found nobody there
-    note.touch()
+    note.write_text(repr(time.monotonic() - 30))
     os.utime(note, (time.time() - 30,) * 2)
 
 

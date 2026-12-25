@@ -463,8 +463,9 @@ def acquire(viewer_id: str, *, profile_key: Optional[str] = None, reason: str = 
 # viewer dropped and never came back. The window is stored in the takeover itself: every process that reads
 # the record judges it alike, whatever its own profile's settings say. ``viewer-seen`` beside the record is
 # stamped while any viewer of that screen is attached. Its age includes time the machine slept, so right after
-# waking an attached viewer looks long gone: a check that finds nobody only stamps ``viewer-gone``, and one at
-# least ``VIEWER_GONE_CONFIRM_S`` later releases. An attached viewer is seen within about a second of waking.
+# waking an attached viewer looks long gone: a check that finds nobody only notes it in ``viewer-gone``, and
+# one at least ``VIEWER_GONE_CONFIRM_S`` of awake time later releases. An attached viewer is seen within about
+# a second of waking.
 
 VIEWER_GONE_CONFIRM_S = 10.0
 
@@ -497,7 +498,8 @@ def _abandoned(path: Path, lease: Lease) -> bool:
     """Whether the takeover in ``path`` has outlived its window with no viewer attached. Anything that cannot
     be judged (no window, no stamp, a hand-edited value) is a person who may still be there."""
     window, since = lease.abandon_after, lease.since
-    if lease.holder != HUMAN or not isinstance(window, (int, float)) or not isinstance(since, (int, float)):
+    if (lease.holder != HUMAN or isinstance(window, bool) or not isinstance(window, (int, float))
+            or not isinstance(since, (int, float))):
         return False
     try:
         last = max(_seen_path(path).stat().st_mtime, since)
@@ -507,18 +509,20 @@ def _abandoned(path: Path, lease: Lease) -> bool:
 
 
 def _gone_confirmed(path: Path, lease: Lease) -> bool:
-    """Whether an earlier check already found this takeover's viewer gone. Stamps the first finding; a stamp
-    from before the viewer was last seen, or from the future (clock set back), is replaced. Under the lock."""
+    """Whether an earlier check already found this takeover's viewer gone. The first finding writes a note
+    holding the monotonic clock, which every process shares and which stops while the machine sleeps, so only
+    time a viewer could have been seen in counts. A note from before the viewer was last seen, from the future
+    (clock set back) or from before a restart is replaced. Under the lock."""
     note = path.with_name("viewer-gone")
     last = max(_seen_path(path).stat().st_mtime, lease.since)
     try:
-        noted = note.stat().st_mtime
-    except FileNotFoundError:
-        noted = 0.0
-    now = time.time()
-    if last < noted <= now:
-        return now - noted >= VIEWER_GONE_CONFIRM_S
-    _touch(note)
+        noted, awake = note.stat().st_mtime, time.monotonic() - float(note.read_text(encoding="utf-8-sig"))
+    except (FileNotFoundError, ValueError):
+        noted, awake = 0.0, 0.0
+    if last < noted <= time.time() and awake >= 0:
+        return awake >= VIEWER_GONE_CONFIRM_S
+    with open(note, "w", encoding="utf-8", opener=_open_private) as fh:
+        fh.write(repr(time.monotonic()))
     return False
 
 

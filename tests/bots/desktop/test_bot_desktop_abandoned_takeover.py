@@ -45,13 +45,14 @@ def _seen_file(home):
     return lease.lease_path(home).with_name("viewer-seen")
 
 
-def _noted_gone(home, seconds_ago):
-    """An earlier check found the viewer gone ``seconds_ago``; None = no check has."""
+def _noted_gone(home, seconds_ago, *, awake=None):
+    """An earlier check found the viewer gone ``seconds_ago``; None = no check has. The machine was awake for
+    ``awake`` of those seconds (all of them unless given)."""
     note = lease.lease_path(home).with_name("viewer-gone")
     if seconds_ago is None:
         note.unlink(missing_ok=True)
         return
-    note.touch()
+    note.write_text(repr(time.monotonic() - (seconds_ago if awake is None else awake)))
     os.utime(note, (time.time() - seconds_ago,) * 2)
 
 
@@ -109,7 +110,7 @@ def test_a_viewer_opened_from_another_profile_on_the_screen_counts_as_present(pr
     assert lease.human_holds(a) and lease.human_holds(b)
 
 
-@pytest.mark.parametrize("window", [None, 0, 0.0, float("nan"), "600"])
+@pytest.mark.parametrize("window", [None, 0, 0.0, float("nan"), "600", True])
 def test_a_takeover_without_a_usable_window_is_never_released(profiles, window):
     """No window: the setting is off, or the takeover was not made through a viewer (CLI, an older process),
     so a missing viewer says nothing about the person."""
@@ -179,6 +180,56 @@ def test_one_check_alone_never_releases(profiles, noted):
     assert abs(time.time() - note.stat().st_mtime) < 60
     _noted_gone(a, 30.0)
     assert runtime.agent_admission().epoch
+
+
+@pytest.mark.parametrize("awake", [2.0, -3600.0], ids=["asleep since the first check", "restarted since"])
+def test_time_the_machine_was_not_running_does_not_confirm(profiles, awake):
+    """First check in a brief wake, hours of sleep, then a check before an attached viewer can be seen again."""
+    a, _ = profiles
+    lease.bind_screen("mac", "mac:vm", profile_key=a)
+    _take_over(a)
+    _age(a, WINDOW * 60)
+    _noted_gone(a, WINDOW * 50, awake=awake)
+    assert lease.release_abandoned(a, drives_host=False) is False
+    assert lease.human_holds(a)
+    # A note from before a restart is replaced: its clock reading may be hours ahead of this one.
+    assert float(lease.lease_path(a).with_name("viewer-gone").read_text()) <= time.monotonic()
+
+
+def test_an_unreadable_note_is_written_again(profiles):
+    a, _ = profiles
+    lease.bind_screen("mac", "mac:vm", profile_key=a)
+    _take_over(a)
+    _age(a, WINDOW * 3)
+    lease.lease_path(a).with_name("viewer-gone").write_text("")
+    assert lease.release_abandoned(a, drives_host=False) is False
+    assert float(lease.lease_path(a).with_name("viewer-gone").read_text()) <= time.monotonic()
+
+
+def test_a_release_tells_the_listeners_in_this_process(profiles):
+    """An open viewer's input gate closes on this call, not on the next file poll."""
+    a, _ = profiles
+    lease.bind_screen("mac", "mac:vm", profile_key=a)
+    _take_over(a)
+    _age(a, WINDOW * 3)
+    told = []
+    unsubscribe = lease.on_change(lambda key, record: told.append((key, record.holder)))
+    try:
+        assert lease.release_abandoned(a, drives_host=False) is True
+    finally:
+        unsubscribe()
+    assert told == [(a, lease.AGENT)]
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["agent in control", "taken over on core's own screen"])
+def test_checking_a_profile_without_a_provider_writes_nothing(profiles, tmp_path, held):
+    a, _ = profiles
+    if held:
+        lease.acquire("phone", profile_key=a)
+    before = sorted(str(p) for p in tmp_path.rglob("*"))
+    assert lease.release_abandoned(a, drives_host=True) is False
+    assert sorted(str(p) for p in tmp_path.rglob("*")) == before
+    assert lease.human_holds(a) is held
 
 
 def test_a_viewer_seen_after_the_first_check_keeps_control(profiles):

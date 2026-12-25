@@ -81,16 +81,17 @@ def _forget(home):
     os.utime(lease.lease_path(home).with_name("viewer-seen"), (1.0, 1.0))
 
 
-def test_a_viewer_of_a_still_picture_keeps_being_seen(home):
+@pytest.mark.parametrize("frame", [b"", b"x"], ids=["no picture yet", "one picture, then still"])
+def test_a_viewer_of_a_still_picture_keeps_being_seen(home, frame):
     lease.bind_screen("mac", "mac:vm", profile_key=home)
 
     async def run():
         async def during():
-            assert await _seen_since(home, 2.0, 5), "attaching was not recorded"
-            _forget(home)
-            return await _seen_since(home, 2.0, 5)
-        return await _attached(home, _Viewer(), during)
-    assert asyncio.run(run()), "no frame arrived, so the attached viewer was forgotten"
+            for _ in range(4):  # well past the interval after which a stuck viewer stops counting
+                assert await _seen_since(home, 2.0, 5), "no new frame arrived, so the attached viewer was forgotten"
+                _forget(home)
+        await _attached(home, _Viewer(), during, frame=frame)
+    asyncio.run(run())
 
 
 def test_a_viewer_that_stopped_taking_the_picture_is_not_seen(home):

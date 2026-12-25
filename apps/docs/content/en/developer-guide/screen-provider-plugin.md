@@ -165,8 +165,11 @@ Two more limits apply to a provider that serves a desktop core did not start:
   dropped connection keeps the human's lease in case they are mid-login, and control returns to the agent
   only after no viewer of that screen, from any profile, has been attached for four
   `bot_desktop.idle_stop_minutes` windows (at least 10 minutes; 2 hours by default). The window is the one
-  set for the profile that took over, and `0` turns it off. Core only releases control: it never calls your
-  `stop()` for this. A takeover made without a viewer, or by an older Hermes, has no window.
+  set for the profile that took over, read at that moment: a later change applies to the next takeover, and
+  `0` means never. Releasing takes two checks at least 10 seconds apart, made when an agent asks for the
+  screen or every 30 seconds by a gateway that a client has opened a Bot Screen on, so the first agent action
+  after the window can still be refused. Core only releases control: it never calls your `stop()` for this. A
+  takeover made without a viewer, or by an older Hermes, has no window.
 
 ### Stop, upgrades, and recovery
 

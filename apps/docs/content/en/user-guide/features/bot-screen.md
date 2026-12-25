@@ -167,9 +167,10 @@ Every agent's computer is one click away in three places of Hermes Desktop:
    before continuing. Closing the pane also hands control back. A *dropped*
    connection is different: if your laptop lid closes or Wi-Fi drops while you
    hold control, you keep it — the agent stays locked out of a screen you may be
-   mid-login on — until you reconnect and hand back. If you come back after a
-   reload and the pane still says a human holds control, a **Hand back (force)**
-   button appears to clear it.
+   mid-login on — until you reconnect and hand back, or until nobody has come
+   back for four `bot_desktop.idle_stop_minutes` windows (2 hours by default). If
+   you come back after a reload and the pane still says a human holds control, a
+   **Hand back (force)** button appears to clear it.
 
 While you hold control, the agent's `computer_use` and browser tools are refused
 with `human_has_control`, captures included. This is a tool-level fence, not an
@@ -218,9 +219,10 @@ If your connection drops during a takeover, you keep control. When no viewer has
 been attached to that screen for four `bot_desktop.idle_stop_minutes` windows (at
 least 10 minutes; 2 hours by default), control returns to the agents and the
 screen keeps running. Watching from any profile on the screen counts as being
-there. Set `idle_stop_minutes: 0` to keep control until you hand it back. To
-return control sooner, choose **Take over** and then **Hand back** from any
-profile sharing the screen.
+there. An agent's first try after that can still be refused; one at least 10
+seconds later is admitted. Set `idle_stop_minutes: 0` before you take over to
+keep control until you hand it back. To return control sooner, choose **Take
+over** and then **Hand back** from any profile sharing the screen.
 
 If Hermes crashed while moving a private takeover to a shared screen, reopen
 **the profile that was being moved** and choose **Take over**, then **Hand back**
@@ -459,7 +461,9 @@ Xauthority, launcher log, per-agent xfconf).
   while you hold control. Type passwords with that in mind, or change the layout
   with `setxkbmap` on that `DISPLAY`.
 - **Agent says `human_has_control` after you left** — click **Hand back** in the
-  pane (or **Hand back (force)** after a reload). From a shell,
+  pane (or **Hand back (force)** after a reload). Otherwise control returns by
+  itself once nobody has come back for four `bot_desktop.idle_stop_minutes`
+  windows (2 hours by default; never with `0`). From a shell,
   `hermes computer-use screen stop --force` releases the lease and stops the
   screen (without `--force` the command refuses while a human holds control, so a
   runbook can never yank a live takeover); `hermes computer-use screen start`
