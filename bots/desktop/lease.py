@@ -69,6 +69,8 @@ class Lease:
     since: float = field(default_factory=time.time)
     reason: str = ""
     epoch: int = 0
+    #: Seconds without any viewer after which :func:`release_abandoned` hands this takeover back; None = never.
+    abandon_after: Optional[float] = None
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -79,6 +81,7 @@ def public_view(lease: Lease) -> dict[str, object]:
     the CLI): the holder's viewer id is a capability — whoever presents it co-drives or releases the lease —
     so it is replaced by a short hash the holder can match against its own id to know it is in control."""
     d = lease.as_dict()
+    del d["abandon_after"]  # core's own bookkeeping, not part of the clients' contract
     d["viewer_id"] = None
     d["viewer_hash"] = hashlib.sha256(lease.viewer_id.encode()).hexdigest()[:12] if lease.viewer_id else None
     return d
@@ -201,6 +204,7 @@ def lease_path(profile_key: Optional[str] = None) -> Path:
 
 def _to_agent(lease: Lease) -> None:
     lease.holder, lease.viewer_id, lease.since, lease.reason = AGENT, None, time.time(), ""
+    lease.abandon_after = None
 
 
 def _clear_private(path: Path, lease: Lease) -> None:
@@ -219,6 +223,9 @@ def _carry_private_takeover(profile_key: Optional[str], screen: str, new: Option
         if shared.holder != HUMAN:
             shared.holder, shared.viewer_id = HUMAN, held.viewer_id
             shared.since, shared.reason = held.since, held.reason
+            shared.abandon_after = held.abandon_after
+            if held.abandon_after is not None:
+                _touch_seen(target)  # nobody has judged this screen yet: its window starts now
             shared.epoch += 1
             _write(target, shared)
         if new is not None:
@@ -434,9 +441,11 @@ def _transition(profile_key: Optional[str], mutate: Callable[[Lease], bool], *,
     return lease
 
 
-def acquire(viewer_id: str, *, profile_key: Optional[str] = None, reason: str = "") -> Lease:
+def acquire(viewer_id: str, *, profile_key: Optional[str] = None, reason: str = "",
+            abandon_after: Optional[float] = None) -> Lease:
     """Human ``viewer_id`` takes control. Last writer wins: a second viewer evicts the first, and the
-    RFB bridge closes the evicted socket so its UI drops to view-only."""
+    RFB bridge closes the evicted socket so its UI drops to view-only. ``abandon_after`` lets
+    :func:`release_abandoned` end the takeover once no viewer has been attached for that many seconds."""
     def _m(lease: Lease) -> bool:
         if lease.holder == HUMAN and lease.viewer_id == viewer_id:
             return False  # already theirs: no epoch bump, `since` and the reason on screen stay put
@@ -444,8 +453,84 @@ def acquire(viewer_id: str, *, profile_key: Optional[str] = None, reason: str = 
         # on screen WHILE they act, not only before they clicked Take over.
         lease.holder, lease.viewer_id, lease.since = HUMAN, viewer_id, time.time()
         lease.reason = reason or ""
+        lease.abandon_after = abandon_after
         return True
     return _transition(profile_key, _m)
+
+
+# ---- abandoned takeovers of a provider's screen ----------------------------------------------------
+# Core's idle stop judges core's own screen, so nothing else ends a takeover of a provider's screen whose
+# viewer dropped and never came back. The window is stored in the takeover itself: every process that reads
+# the record judges it alike, whatever its own profile's settings say. ``viewer-seen`` beside the record is
+# stamped while any viewer of that screen is attached.
+
+
+def _seen_path(path: Path) -> Path:
+    return path.with_name("viewer-seen")
+
+
+def _touch_seen(path: Path) -> None:
+    _private_dir(path)
+    seen = _seen_path(path)
+    os.close(_open_private(seen, os.O_CREAT | os.O_WRONLY))
+    os.utime(seen, None)
+
+
+def viewer_seen(profile_key: Optional[str] = None) -> None:
+    """Record that a viewer of this profile's provider screen is attached now. Does nothing for an unbound
+    profile (core's own screen has its ``activity`` stamp) and never raises: a missing stamp only keeps the
+    human's control longer."""
+    try:
+        if binding(profile_key) is not None:
+            _touch_seen(lease_path(profile_key))
+    except (RuntimeError, OSError) as exc:
+        logger.debug("bot-desktop lease: viewer presence not recorded: %s", exc)
+
+
+def _abandoned(path: Path, lease: Lease) -> bool:
+    """Whether the takeover in ``path`` has outlived its window with no viewer attached. Anything that cannot
+    be judged (no window, no stamp, a hand-edited value) is a person who may still be there."""
+    window, since = lease.abandon_after, lease.since
+    if lease.holder != HUMAN or not isinstance(window, (int, float)) or not isinstance(since, (int, float)):
+        return False
+    try:
+        last = max(_seen_path(path).stat().st_mtime, since)
+    except OSError:
+        return False
+    return window > 0 and time.time() - last >= window
+
+
+def release_abandoned(profile_key: Optional[str] = None, *, drives_host: bool) -> bool:
+    """Hand back every abandoned takeover that pauses this profile: its own record, its screen's and, with
+    ``drives_host``, the host's. True when one was released. Only control is released; the screen belongs to
+    its provider and is not touched. Judged without a lock first, so the usual answer writes nothing, then
+    again under the lock, so a viewer or a takeover that arrived meanwhile keeps control."""
+    try:
+        current = binding(profile_key)
+    except RuntimeError:
+        return False
+    names = [current.screen] if current is not None and current.screen else []
+    if drives_host:
+        names.append(HOST_SCREEN)
+    released = False
+    for path in dict.fromkeys([_path(profile_key), *map(_shared_path, names)]):
+        def _m(lease: Lease, path: Path = path) -> bool:
+            if not _abandoned(path, lease):
+                return False
+            _to_agent(lease)
+            return True
+        if not _abandoned(path, _read(path)):
+            continue
+        with _locked(path):
+            _, changed = _mutate_record(path, _m)
+        if changed:
+            released = True
+            logger.info("bot-desktop lease: takeover released, no viewer came back (%s)", path)
+    if released:
+        with _lock:
+            _lock.notify_all()
+        _notify(hermes_home_key(profile_key) if profile_key else hermes_home_key(), get(profile_key))
+    return released
 
 
 def release(viewer_id: Optional[str] = None, *, profile_key: Optional[str] = None,

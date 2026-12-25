@@ -125,17 +125,22 @@ _last_idle_check = 0.0
 
 def _poll_idle_screens() -> None:
     """Every _IDLE_CHECK_S: stop screens idle past ``bot_desktop.idle_stop_minutes`` (runtime.stop_if_idle
-    holds the rules). The stop moves the runtime files, so _poll_runtime_files broadcasts display.status."""
+    holds the rules) and hand back takeovers of a provider's screen whose viewer never came back. The stop
+    moves the runtime files, so _poll_runtime_files broadcasts display.status; a hand-back moves the lease,
+    so _poll_lease_files tells every profile on that screen. A home that cannot be checked is skipped."""
     global _last_idle_check
     if time.monotonic() - _last_idle_check < _IDLE_CHECK_S:
         return
     _last_idle_check = time.monotonic()
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from bots.desktop import runtime as _bd_runtime
+    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
     for home in _watched_lease_homes():
         token = set_hermes_home_override(home)
         try:
             _bd_runtime.stop_if_idle()
+            _bd_lease.release_abandoned(str(home), drives_host=False)
+        except Exception:  # health: allow BLE001 -- one unreadable home must not keep the others paused
+            logger.debug("idle check failed for %s", home, exc_info=True)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         finally:
             reset_hermes_home_override(token)
 

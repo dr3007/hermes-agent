@@ -212,9 +212,14 @@ magically inside the screen provider's VM.
 **Stop** is refused while a person holds the shared screen. When allowed, Stop
 ends that screen for every profile using it, so providers should detach a
 profile instead of stopping a machine that other profiles still need. Core's
-idle cleanup never stops a provider screen or hands back its takeover. A
-provider-screen takeover left behind after a dropped connection or crash has no
-idle expiry. To recover, choose **Take over** and then **Hand back** from any
+idle cleanup never stops a provider screen.
+
+If your connection drops during a takeover, you keep control. When no viewer has
+been attached to that screen for four `bot_desktop.idle_stop_minutes` windows (at
+least 10 minutes; 2 hours by default), control returns to the agents and the
+screen keeps running. Watching from any profile on the screen counts as being
+there. Set `idle_stop_minutes: 0` to keep control until you hand it back. To
+return control sooner, choose **Take over** and then **Hand back** from any
 profile sharing the screen.
 
 If Hermes crashed while moving a private takeover to a shared screen, reopen

@@ -1,0 +1,239 @@
+"""A takeover of a plugin's screen whose viewer dropped and never came back returns to the agent.
+
+Core's idle stop judges core's own screen only, so without this rule one lost phone connection pauses every
+agent on a shared screen until a person takes over and hands back. Control is all that is released: the
+screen belongs to the plugin and is never stopped here.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+
+import pytest
+
+from bots.desktop import lease, runtime, screen_registry
+from tests.bots.desktop.test_bot_desktop_screen_provider import FakeScreen, _register
+
+WINDOW = 600.0
+
+
+@pytest.fixture
+def profiles(tmp_path, monkeypatch):
+    """Two profile homes; ``a`` is the active one. Shared leases live under the test's own folder."""
+    homes = []
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+        homes.append(str((tmp_path / name).resolve()))
+    monkeypatch.setenv("HERMES_HOME", homes[0])
+    monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
+    monkeypatch.setattr(runtime, "published_env", dict)  # no screen of core's own: the agent drives the host
+    screen_registry._reset_for_tests()  # type: ignore[attr-defined]
+    yield homes
+    screen_registry._reset_for_tests()  # type: ignore[attr-defined]
+
+
+def _take_over(home, *, viewer="phone", window=WINDOW):
+    """What ``display.lease.acquire`` does for a viewer of a provider's screen."""
+    lease.viewer_seen(home)
+    return lease.acquire(viewer, profile_key=home, abandon_after=window)
+
+
+def _seen_file(home):
+    return lease.lease_path(home).with_name("viewer-seen")
+
+
+def _age(home, seconds, *, seen=None):
+    """The takeover happened ``seconds`` ago and a viewer was last attached ``seen`` seconds ago."""
+    path, now = lease.lease_path(home), time.time()
+    data = json.loads(path.read_text())
+    data["since"] = now - seconds
+    path.write_text(json.dumps(data))
+    last = now - (seconds if seen is None else seen)
+    os.utime(_seen_file(home), (last, last))
+
+
+def _active(monkeypatch, home):
+    monkeypatch.setenv("HERMES_HOME", home)
+
+
+@pytest.mark.parametrize("asks", ["the profile taken over", "another profile on the screen"])
+def test_an_agent_is_admitted_once_the_viewer_has_been_gone_past_the_window(profiles, monkeypatch, asks):
+    a, b = profiles
+    lease.bind_screen("mac", lease.HOST_SCREEN, profile_key=a)
+    taken = _take_over(a)
+    _age(a, WINDOW + 5)
+    if asks == "another profile on the screen":
+        _active(monkeypatch, b)  # no provider and no binding: only its use of the host screen pauses it
+
+    assert runtime.agent_admission().epoch
+
+    after = lease.get(a)
+    assert (after.holder, after.viewer_id, after.epoch) == (lease.AGENT, None, taken.epoch + 1)
+
+
+@pytest.mark.parametrize(("took_over", "last_seen"), [(WINDOW - 60, None), (WINDOW * 50, 90.0)],
+                         ids=["gone but inside the window", "long takeover, viewer attached"])
+def test_a_person_who_may_still_be_there_keeps_control(profiles, took_over, last_seen):
+    a, _ = profiles
+    lease.bind_screen("mac", lease.HOST_SCREEN, profile_key=a)
+    _take_over(a)
+    _age(a, took_over, seen=last_seen)
+    with pytest.raises(lease.HumanHasControl):
+        runtime.agent_admission()
+    assert lease.human_holds(a)
+
+
+def test_a_viewer_opened_from_another_profile_on_the_screen_counts_as_present(profiles):
+    a, b = profiles
+    for home in (a, b):
+        lease.bind_screen("mac", "mac:vm", profile_key=home)
+    _take_over(a)
+    _age(a, WINDOW * 3)
+    lease.viewer_seen(b)
+    assert lease.release_abandoned(a, drives_host=False) is False
+    assert lease.human_holds(a) and lease.human_holds(b)
+
+
+@pytest.mark.parametrize("window", [None, 0, 0.0, float("nan"), "600"])
+def test_a_takeover_without_a_usable_window_is_never_released(profiles, window):
+    """No window: the setting is off, or the takeover was not made through a viewer (CLI, an older process),
+    so a missing viewer says nothing about the person."""
+    a, _ = profiles
+    lease.bind_screen("mac", "mac:vm", profile_key=a)
+    _take_over(a, window=window)
+    _age(a, 10 ** 7)
+    assert lease.release_abandoned(a, drives_host=False) is False
+    assert lease.human_holds(a)
+
+
+@pytest.mark.parametrize("damage", ["corrupt lease", "no record of a viewer", "unreadable binding"])
+def test_what_cannot_be_judged_stays_with_the_human(profiles, damage):
+    a, _ = profiles
+    lease.bind_screen("mac", "mac:vm", profile_key=a)
+    _take_over(a)
+    _age(a, WINDOW * 3)
+    if damage == "corrupt lease":
+        lease.lease_path(a).write_text("{not json")
+    elif damage == "no record of a viewer":
+        _seen_file(a).unlink()
+    else:
+        lease._binding_path(a).write_text("{not json")
+    assert lease.release_abandoned(a, drives_host=False) is False
+    with pytest.raises(lease.HumanHasControl):
+        runtime.agent_admission()
+
+
+@pytest.mark.parametrize("meanwhile", ["another viewer takes over", "the viewer comes back"])
+def test_the_decision_is_taken_again_under_the_lock(profiles, monkeypatch, meanwhile):
+    a, _ = profiles
+    lease.bind_screen("mac", "mac:vm", profile_key=a)
+    _take_over(a)
+    _age(a, WINDOW * 3)
+    real, raced = lease._locked, []
+
+    def locked(path):
+        if not raced:
+            raced.append(path)
+            if meanwhile == "the viewer comes back":
+                lease.viewer_seen(a)
+            else:
+                _take_over(a, viewer="laptop")
+        return real(path)
+
+    monkeypatch.setattr(lease, "_locked", locked)
+    assert lease.release_abandoned(a, drives_host=False) is False
+    assert raced, "the lock was never taken, so nothing was re-judged"
+    expected = "phone" if meanwhile == "the viewer comes back" else "laptop"
+    assert lease.get(a).viewer_id == expected
+
+
+def test_only_the_abandoned_screen_is_released(profiles):
+    a, b = profiles
+    lease.bind_screen("mac", "mac:one", profile_key=a)
+    lease.bind_screen("mac", "mac:two", profile_key=b)
+    for home in (a, b):
+        _take_over(home)
+        _age(home, WINDOW * 3)
+    assert lease.release_abandoned(a, drives_host=False) is True
+    assert not lease.human_holds(a) and lease.human_holds(b)
+
+
+def test_a_provider_screen_private_to_the_profile_is_released_too(profiles):
+    a, _ = profiles
+    lease.bind_screen("mac", None, profile_key=a)
+    _take_over(a)
+    _age(a, WINDOW * 3)
+    assert runtime.agent_admission().epoch
+
+
+def test_a_lease_that_cannot_be_written_keeps_refusing(profiles, monkeypatch):
+    a, _ = profiles
+    lease.bind_screen("mac", "mac:vm", profile_key=a)
+    _take_over(a)
+    _age(a, WINDOW * 3)
+
+    def full_disk(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(lease, "_write", full_disk)
+    with pytest.raises(lease.HumanHasControl):
+        runtime.agent_admission()
+
+
+def test_moving_a_private_takeover_to_a_shared_screen_keeps_its_window_and_starts_it_again(profiles):
+    a, _ = profiles
+    lease.bind_screen("mac", None, profile_key=a)
+    _take_over(a)
+    _age(a, WINDOW * 3)
+    lease.bind_screen("mac", "mac:vm", profile_key=a)
+    assert lease.release_abandoned(a, drives_host=False) is False, "nobody has judged the new screen yet"
+    _age(a, WINDOW * 3)
+    assert lease.release_abandoned(a, drives_host=False) is True
+
+
+def test_releasing_never_stops_or_starts_the_plugins_screen(profiles):
+    a, _ = profiles
+    fake = FakeScreen(serves=(a,), running=True, sid="host")
+    handle = _register(fake)
+    try:
+        assert runtime.screen_provider() is not None
+        _take_over(a)
+        _age(a, WINDOW * 3)
+        assert runtime.agent_admission().epoch
+        assert fake.running and not {c[0] for c in fake.calls} & {"start", "stop"}
+    finally:
+        handle.dispose()
+
+
+def test_a_hand_back_forgets_the_window(profiles):
+    a, _ = profiles
+    lease.bind_screen("mac", "mac:vm", profile_key=a)
+    _take_over(a)
+    assert lease.release("phone", profile_key=a).abandon_after is None
+    lease.acquire("cli", profile_key=a)  # no viewer: must not inherit the last takeover's window
+    assert lease.get(a).abandon_after is None
+
+
+def test_clients_never_see_the_window(profiles):
+    a, _ = profiles
+    lease.bind_screen("mac", "mac:vm", profile_key=a)
+    assert "abandon_after" not in lease.public_view(_take_over(a))
+
+
+def test_an_unbound_profile_records_no_viewer(profiles):
+    """Core's own screen has its ``activity`` stamp; nothing new is written for it."""
+    a, _ = profiles
+    lease.viewer_seen(a)
+    assert not _seen_file(a).exists()
+
+
+@pytest.mark.parametrize(("minutes", "expected"), [(30, 7200.0), (0.1, 600.0), (0, None), (float("inf"), None)])
+def test_the_window_follows_the_idle_setting(profiles, monkeypatch, minutes, expected):
+    from hermes_cli import config
+
+    monkeypatch.setattr(config, "load_config_readonly", lambda: {"bot_desktop": {"idle_stop_minutes": minutes}})
+    assert runtime.takeover_abandoned_after() is None, "core's own screen: its idle stop judges the takeover"
+    lease.bind_screen("mac", "mac:vm")
+    assert runtime.takeover_abandoned_after() == expected

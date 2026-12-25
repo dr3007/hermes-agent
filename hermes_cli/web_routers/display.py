@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import logging
 import threading
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -248,13 +249,32 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
         except OSError:
             pass
 
+    # Presence on a provider's screen: attached is enough, a still picture sends no frames. A viewer that has
+    # not taken a frame for a whole stamp interval is frozen or gone behind a proxy that keeps its socket open.
+    # The throttle reads the wall clock because the loop's clock stops while the machine sleeps.
+    presence: dict[str, Any] = {"stamped": 0.0, "sending": None}
+
+    def _stamp_presence() -> None:
+        sending, now = presence["sending"], time.time()
+        if sending is not None and loop.time() - sending >= _ACTIVITY_STAMP_S:
+            return
+        if abs(now - presence["stamped"]) >= _ACTIVITY_STAMP_S:
+            presence["stamped"] = now
+            _lease.viewer_seen(profile_home)
+
+    def _poll_viewer() -> None:
+        _refresh_allowed()
+        _stamp_presence()
+
     async def rfb_to_ws() -> None:
         while True:
             chunk = await reader.read(_READ_CHUNK)
             if not chunk:
                 return
             _stamp_activity()
+            presence["sending"] = loop.time()
             await ws.send_bytes(chunk)  # awaiting the send is the backpressure toward Xvnc
+            presence["sending"] = None
 
     async def ws_to_rfb() -> None:
         while True:
@@ -278,7 +298,8 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
                 await writer.drain()  # backpressure toward the browser
 
     async def watch_eviction() -> None:
-        await _watch_eviction(ws, evicted, _refresh_allowed)
+        await asyncio.to_thread(_stamp_presence)
+        await _watch_eviction(ws, evicted, _poll_viewer)
 
     tasks = [asyncio.create_task(rfb_to_ws()), asyncio.create_task(ws_to_rfb()),
              asyncio.create_task(watch_eviction())]

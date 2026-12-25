@@ -161,16 +161,19 @@ Two more limits apply to a provider that serves a desktop core did not start:
 - **The lease belongs to the screen.** If a provider serves the same physical desktop to several profiles,
   they share one takeover: taking over from profile A pauses every profile on that screen, while profiles
   on other screens keep working. A single shared lease serializes control across Hermes processes too.
-- **An abandoned takeover is not timed out.** A clean hand-back returns control, but a dropped connection
-  keeps the human's lease in case they are mid-login. Core's idle stop never stops a provider screen or
-  releases its lease. On a provider's screen the agent stays paused until someone hands control back.
+- **An abandoned takeover ends on core's idle window.** A clean hand-back returns control at once. A
+  dropped connection keeps the human's lease in case they are mid-login, and control returns to the agent
+  only after no viewer of that screen, from any profile, has been attached for four
+  `bot_desktop.idle_stop_minutes` windows (at least 10 minutes; 2 hours by default). The window is the one
+  set for the profile that took over, and `0` turns it off. Core only releases control: it never calls your
+  `stop()` for this. A takeover made without a viewer, or by an older Hermes, has no window.
 
 ### Stop, upgrades, and recovery
 
 An explicit Stop is refused while a human holds the screen, whichever profile took over. When it is
 allowed, it stops that screen for every profile sharing it; implement `stop()` as a detach when other
-profiles may still need the machine. This is separate from core's idle stop: idle cleanup only judges
-core's own launcher and never calls a provider or hands back a provider-screen takeover.
+profiles may still need the machine. This is separate from core's idle stop: idle cleanup only stops
+core's own launcher and never calls a provider.
 
 When several profiles share a screen, stop every older Hermes process before starting the first new
 version. An older process records Take Over only in its own profile's private lease: that profile stays

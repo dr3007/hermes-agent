@@ -496,11 +496,23 @@ def _idle_due(launcher: Optional[tuple[int, float]]) -> Optional[float]:
     if idle is None or idle < limit:
         return None
     from bots.desktop import lease as _bd_lease
-    abandoned_after = max(limit * HUMAN_LEASE_ABANDONED_WINDOWS, HUMAN_LEASE_ABANDONED_MIN_S)
+    abandoned_after = _abandoned_after(limit)
     # A bound profile's lease belongs to the provider's screen: it does not keep core's leftover one running.
     if not _provider_bound() and _bd_lease.get().holder == _bd_lease.HUMAN and idle < abandoned_after:
         return None
     return idle
+
+
+def _abandoned_after(limit: float) -> float:
+    return max(limit * HUMAN_LEASE_ABANDONED_WINDOWS, HUMAN_LEASE_ABANDONED_MIN_S)
+
+
+def takeover_abandoned_after() -> Optional[float]:
+    """The ``abandon_after`` for a takeover of the ACTIVE profile's screen: the idle stop's own rule for a
+    provider's screen, None when ``idle_stop_minutes`` is off or the screen is core's (its idle stop judges
+    that takeover)."""
+    limit = idle_stop_seconds()
+    return _abandoned_after(limit) if limit > 0 and _provider_bound() else None
 
 
 def _provider_bound() -> bool:
@@ -921,20 +933,29 @@ def agent_admission():
     """Bind this profile to its screen, then admit the agent or raise ``HumanHasControl``. A profile whose
     Screen pane was never opened is otherwise unbound and would be admitted on a screen another profile's
     human holds. A provider that cannot answer refuses with its own reason; a human's hold wins the
-    message. With nothing registered this costs the registry lookup and the lease reads."""
+    message. A takeover nobody came back to is handed back here, so an agent does not depend on a gateway
+    with a connected app to end it. With nothing registered this costs the registry lookup and the lease reads."""
     try:
         screen_provider()
         unavailable = None
     except ScreenUnavailable as exc:
         unavailable = exc
+    drives_host = drives_host_screen()
     try:
-        admission = lease.agent_admission(drives_host=drives_host_screen())
+        admission = lease.agent_admission(drives_host=drives_host)
     except lease.HumanHasControl as refused:
         try:
             lease.binding()
         except RuntimeError as exc:  # not a takeover: the screen.json that says which screen is unreadable
             raise lease.HumanHasControl(_binding_blocker(exc)) from exc
-        raise refused
+        try:
+            released = lease.release_abandoned(drives_host=drives_host)
+        except OSError as exc:  # a full or read-only disk: the takeover still stands
+            logger.warning("Bot Screen: an abandoned takeover could not be released: %s", exc)
+            released = False
+        if not released:
+            raise refused
+        admission = lease.agent_admission(drives_host=drives_host)
     if unavailable is not None:
         raise lease.HumanHasControl(str(unavailable)) from unavailable
     return admission

@@ -278,7 +278,9 @@ def _(rid, params: dict) -> dict:
         # that reads the new lease against the old stamp takes it for an abandoned one and stops the screen under
         # the human who just took it.
         _bd_runtime.touch_activity()
-        lease = _bd_lease.acquire(viewer_id, reason=str(params.get("reason") or ""))
+        _bd_lease.viewer_seen()  # the same, for a provider's screen
+        lease = _bd_lease.acquire(viewer_id, reason=str(params.get("reason") or ""),
+                                  abandon_after=_bd_runtime.takeover_abandoned_after())
         return _ok(rid, {"lease": _bd_lease.public_view(lease)})
     except Exception as e:  # health: allow BLE001 -- RPC boundary: any failure is the error response, as in the sibling display handlers
         return _err(rid, _DISPLAY_ERR, str(e))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
