@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 
 import pytest
@@ -44,8 +45,20 @@ def _seen_file(home):
     return lease.lease_path(home).with_name("viewer-seen")
 
 
-def _age(home, seconds, *, seen=None):
-    """The takeover happened ``seconds`` ago and a viewer was last attached ``seen`` seconds ago."""
+def _noted_gone(home, seconds_ago):
+    """An earlier check found the viewer gone ``seconds_ago``; None = no check has."""
+    note = lease.lease_path(home).with_name("viewer-gone")
+    if seconds_ago is None:
+        note.unlink(missing_ok=True)
+        return
+    note.touch()
+    os.utime(note, (time.time() - seconds_ago,) * 2)
+
+
+def _age(home, seconds, *, seen=None, noted=30.0):
+    """The takeover happened ``seconds`` ago, a viewer was last attached ``seen`` seconds ago, and a check
+    ``noted`` seconds ago already found nobody there."""
+    _noted_gone(home, noted)
     path, now = lease.lease_path(home), time.time()
     data = json.loads(path.read_text())
     data["since"] = now - seconds
@@ -147,6 +160,59 @@ def test_the_decision_is_taken_again_under_the_lock(profiles, monkeypatch, meanw
     assert raced, "the lock was never taken, so nothing was re-judged"
     expected = "phone" if meanwhile == "the viewer comes back" else "laptop"
     assert lease.get(a).viewer_id == expected
+
+
+@pytest.mark.parametrize("noted", [None, 2.0, WINDOW * 4, -3600.0],
+                         ids=["first check", "checked just now", "note older than the viewer", "clock set back"])
+def test_one_check_alone_never_releases(profiles, noted):
+    """Just after the machine wakes, an attached viewer's last stamp is as old as the sleep. The first check
+    only notes that nobody is there; the viewer has until a later one to be seen."""
+    a, _ = profiles
+    lease.bind_screen("mac", "mac:vm", profile_key=a)
+    _take_over(a)
+    _age(a, WINDOW * 3, noted=noted)
+    with pytest.raises(lease.HumanHasControl):
+        runtime.agent_admission()
+    assert lease.human_holds(a)
+    # The refusing check left a usable note, so a later one can release.
+    note = lease.lease_path(a).with_name("viewer-gone")
+    assert abs(time.time() - note.stat().st_mtime) < 60
+    _noted_gone(a, 30.0)
+    assert runtime.agent_admission().epoch
+
+
+def test_a_viewer_seen_after_the_first_check_keeps_control(profiles):
+    a, _ = profiles
+    lease.bind_screen("mac", "mac:vm", profile_key=a)
+    _take_over(a)
+    _age(a, WINDOW * 3, noted=None)
+    assert lease.release_abandoned(a, drives_host=False) is False
+    lease.viewer_seen(a)
+    _noted_gone(a, 30.0)
+    assert lease.release_abandoned(a, drives_host=False) is False
+    assert lease.human_holds(a)
+
+
+def test_a_viewer_cannot_be_recorded_between_the_decision_and_the_release(profiles, monkeypatch):
+    a, _ = profiles
+    lease.bind_screen("mac", "mac:vm", profile_key=a)
+    _take_over(a)
+    _age(a, WINDOW * 3)
+    before = _seen_file(a).stat().st_mtime
+    real, arriving, during = lease._to_agent, [], []
+
+    def to_agent(record):
+        arriving.append(threading.Thread(target=lease.viewer_seen, args=(a,)))
+        arriving[0].start()
+        arriving[0].join(0.5)
+        during.append(_seen_file(a).stat().st_mtime)
+        real(record)
+
+    monkeypatch.setattr(lease, "_to_agent", to_agent)
+    assert lease.release_abandoned(a, drives_host=False) is True
+    arriving[0].join(5)
+    assert during == [before], "a viewer was recorded as present and then lost control anyway"
+    assert _seen_file(a).stat().st_mtime > before
 
 
 def test_only_the_abandoned_screen_is_released(profiles):

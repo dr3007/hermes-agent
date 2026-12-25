@@ -250,13 +250,14 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
             pass
 
     # Presence on a provider's screen: attached is enough, a still picture sends no frames. A viewer that has
-    # not taken a frame for a whole stamp interval is frozen or gone behind a proxy that keeps its socket open.
-    # The throttle reads the wall clock because the loop's clock stops while the machine sleeps.
-    presence: dict[str, Any] = {"stamped": 0.0, "sending": None}
+    # neither taken a frame nor sent anything for a whole stamp interval is frozen, or gone behind a proxy that
+    # keeps its socket open. The throttle reads the wall clock because the loop's clock stops while the machine
+    # sleeps.
+    presence: dict[str, Any] = {"stamped": 0.0, "sending": None, "heard": loop.time()}
 
     def _stamp_presence() -> None:
         sending, now = presence["sending"], time.time()
-        if sending is not None and loop.time() - sending >= _ACTIVITY_STAMP_S:
+        if sending is not None and loop.time() - max(sending, presence["heard"]) >= _ACTIVITY_STAMP_S:
             return
         if abs(now - presence["stamped"]) >= _ACTIVITY_STAMP_S:
             presence["stamped"] = now
@@ -284,6 +285,7 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
                 if message.get("code") in _CLEAN_CLOSE:
                     viewer_closed.set()
                 return
+            presence["heard"] = loop.time()
             data = message.get("bytes")
             if data is None:
                 await ws.close(code=_CLOSE_PROTOCOL, reason="RFB is binary")

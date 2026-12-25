@@ -112,6 +112,40 @@ def test_a_viewer_that_stopped_taking_the_picture_is_not_seen(home):
     assert asyncio.run(run()), "a viewer that takes no frames still counted as present"
 
 
+class _TypingViewer(_Viewer):
+    """Takes no frames (a slow link), but its input keeps arriving."""
+
+    def __init__(self):
+        super().__init__(frozen=True)
+        self.first = b"RFB 003.008\n" + b"\x01" + b"\x01"  # version, security type None, ClientInit
+
+    async def receive(self):
+        if self.first:
+            data, self.first = self.first, b""
+            return {"type": "websocket.receive", "bytes": data}
+        try:
+            await asyncio.wait_for(self.leave.wait(), 0.05)
+        except TimeoutError:
+            return {"type": "websocket.receive", "bytes": b"\x05" + b"\x00" * 5}  # PointerEvent
+        return {"type": "websocket.disconnect", "code": 1006}
+
+
+def test_a_viewer_who_is_typing_is_seen_even_when_frames_are_stuck(home):
+    lease.bind_screen("mac", "mac:vm", profile_key=home)
+
+    async def run():
+        viewer = _TypingViewer()
+
+        async def during():
+            await asyncio.wait_for(viewer.sending.wait(), 5)
+            for _ in range(4):  # well past the interval after which a silent one stops counting
+                assert await _seen_since(home, 2.0, 5), "input arrived, but the viewer was forgotten"
+                _forget(home)
+            return True
+        return await _attached(home, viewer, during, frame=b"x")
+    assert asyncio.run(run())
+
+
 def test_a_viewer_is_seen_at_once_after_the_machine_slept(home, monkeypatch):
     """The loop's clock stops while a Mac sleeps, the stamp's age does not: throttling on the loop's clock
     left an attached viewer looking absent for up to a minute after waking."""

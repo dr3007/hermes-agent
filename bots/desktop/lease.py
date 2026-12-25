@@ -225,7 +225,7 @@ def _carry_private_takeover(profile_key: Optional[str], screen: str, new: Option
             shared.since, shared.reason = held.since, held.reason
             shared.abandon_after = held.abandon_after
             if held.abandon_after is not None:
-                _touch_seen(target)  # nobody has judged this screen yet: its window starts now
+                _touch(_seen_path(target))  # nobody has judged this screen yet: its window starts now
             shared.epoch += 1
             _write(target, shared)
         if new is not None:
@@ -462,27 +462,33 @@ def acquire(viewer_id: str, *, profile_key: Optional[str] = None, reason: str = 
 # Core's idle stop judges core's own screen, so nothing else ends a takeover of a provider's screen whose
 # viewer dropped and never came back. The window is stored in the takeover itself: every process that reads
 # the record judges it alike, whatever its own profile's settings say. ``viewer-seen`` beside the record is
-# stamped while any viewer of that screen is attached.
+# stamped while any viewer of that screen is attached. Its age includes time the machine slept, so right after
+# waking an attached viewer looks long gone: a check that finds nobody only stamps ``viewer-gone``, and one at
+# least ``VIEWER_GONE_CONFIRM_S`` later releases. An attached viewer is seen within about a second of waking.
+
+VIEWER_GONE_CONFIRM_S = 10.0
 
 
 def _seen_path(path: Path) -> Path:
     return path.with_name("viewer-seen")
 
 
-def _touch_seen(path: Path) -> None:
-    _private_dir(path)
-    seen = _seen_path(path)
-    os.close(_open_private(seen, os.O_CREAT | os.O_WRONLY))
-    os.utime(seen, None)
+def _touch(stamp: Path) -> None:
+    _private_dir(stamp)
+    os.close(_open_private(stamp, os.O_CREAT | os.O_WRONLY))
+    os.utime(stamp, None)
 
 
 def viewer_seen(profile_key: Optional[str] = None) -> None:
     """Record that a viewer of this profile's provider screen is attached now. Does nothing for an unbound
     profile (core's own screen has its ``activity`` stamp) and never raises: a missing stamp only keeps the
-    human's control longer."""
+    human's control longer. Takes the record's lock, so a viewer is never recorded between the decision to
+    release and the release."""
     try:
         if binding(profile_key) is not None:
-            _touch_seen(lease_path(profile_key))
+            path = lease_path(profile_key)
+            with _locked(path):
+                _touch(_seen_path(path))
     except (RuntimeError, OSError) as exc:
         logger.debug("bot-desktop lease: viewer presence not recorded: %s", exc)
 
@@ -500,11 +506,28 @@ def _abandoned(path: Path, lease: Lease) -> bool:
     return window > 0 and time.time() - last >= window
 
 
+def _gone_confirmed(path: Path, lease: Lease) -> bool:
+    """Whether an earlier check already found this takeover's viewer gone. Stamps the first finding; a stamp
+    from before the viewer was last seen, or from the future (clock set back), is replaced. Under the lock."""
+    note = path.with_name("viewer-gone")
+    last = max(_seen_path(path).stat().st_mtime, lease.since)
+    try:
+        noted = note.stat().st_mtime
+    except FileNotFoundError:
+        noted = 0.0
+    now = time.time()
+    if last < noted <= now:
+        return now - noted >= VIEWER_GONE_CONFIRM_S
+    _touch(note)
+    return False
+
+
 def release_abandoned(profile_key: Optional[str] = None, *, drives_host: bool) -> bool:
     """Hand back every abandoned takeover that pauses this profile: its own record, its screen's and, with
     ``drives_host``, the host's. True when one was released. Only control is released; the screen belongs to
     its provider and is not touched. Judged without a lock first, so the usual answer writes nothing, then
-    again under the lock, so a viewer or a takeover that arrived meanwhile keeps control."""
+    again under the lock, so a viewer or a takeover that arrived meanwhile keeps control. Releasing takes two
+    checks (see ``VIEWER_GONE_CONFIRM_S``): the first to find nobody there returns False."""
     try:
         current = binding(profile_key)
     except RuntimeError:
@@ -515,7 +538,7 @@ def release_abandoned(profile_key: Optional[str] = None, *, drives_host: bool) -
     released = False
     for path in dict.fromkeys([_path(profile_key), *map(_shared_path, names)]):
         def _m(lease: Lease, path: Path = path) -> bool:
-            if not _abandoned(path, lease):
+            if not _abandoned(path, lease) or not _gone_confirmed(path, lease):
                 return False
             _to_agent(lease)
             return True
