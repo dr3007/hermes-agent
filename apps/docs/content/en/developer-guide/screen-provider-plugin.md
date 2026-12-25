@@ -103,10 +103,13 @@ lowercase id) plus the methods below. Everything is optional to *support*, never
   not serve.
 - **`status(profile_key) -> Mapping`** — at least `{"running": bool}`, plus any of `display`, `geometry`,
   `socket`, `blocker`, `pid`, `installed`, `missing`, `browser`, `install_command`,
-  `memory_available_mb`, `memory_limit_mb`, `placement`, `image_switch`. Missing keys keep core's
+  `memory_available_mb`, `memory_limit_mb`, `placement`, `image_switch`, `platform`. Missing keys keep core's
   defaults: `supported` and `installed` are `True` (the provider decides what "installed" means),
   `socket` is `socket_path()` while running, `geometry` comes from `bot_desktop.geometry`, and
-  `placement` stays `"gateway"`.
+  `placement` stays `"gateway"`. `platform` is the system your screen shows: `"macos"`, `"linux"`,
+  `"windows"` or `"android"`. Clients can use it to send the right keys and scrolling. Leave it out when
+  you do not know; any other value reaches clients as unknown (`null`). Core reports its own screens as
+  `"linux"`.
 - **`start(*, wait_seconds)`** — bring the screen up and return (or raise `RuntimeError` with a
   user-facing reason, which the pane shows verbatim). Idempotent.
 - **`stop() -> bool`** — stop or detach this provider's screen; `True` when something was running and

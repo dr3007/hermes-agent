@@ -97,6 +97,7 @@ def test_sandbox_status_offers_the_image_switch_instead_of_a_config_hint(monkeyp
     assert st.image_switch == {"current_image": "old/base:1", "target_image": "nousresearch/hermes-sandbox:desktop", "containers": 1}
     assert "old/base:1" in st.blocker and "/root and /workspace" in st.blocker
     assert st.installed and not st.running
+    assert st.platform == "linux"  # the sandbox's screen, whatever the gateway host runs
 
     monkeypatch.setattr(sw, "pending", lambda: None)
     st = runtime.status()

@@ -42,6 +42,15 @@ class DisplayImageSwitch(Result):
     containers: int
 
 
+class ScreenPlatform(WireEnum):
+    """The system a screen shows, so a client can send the right keys and scrolling."""
+
+    macos = "macos"
+    linux = "linux"
+    windows = "windows"
+    android = "android"
+
+
 class DisplayStatus(Result):
     """``bots/desktop/runtime.py::DesktopStatus`` plus the lease and the profile it speaks for."""
 
@@ -61,6 +70,7 @@ class DisplayStatus(Result):
     memory_limit_mb: int | None = None
     placement: str = "gateway"  # "gateway" | "terminal:<backend>" — where Xvnc runs (bot_desktop.placement)
     image_switch: DisplayImageSwitch | None = None  # a default-image switch the pane may approve (docker placement)
+    platform: ScreenPlatform | None = None  # null: unknown (an unnamed plugin screen, or no screen here)
     lease: DisplayLease
     profile_key: str
 

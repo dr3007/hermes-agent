@@ -46,8 +46,11 @@ from agent.provider_base import ProviderBase
 STATUS_FIELDS = frozenset({
     "profile", "supported", "installed", "missing", "running", "pid", "display", "socket", "geometry",
     "browser", "install_command", "blocker", "memory_available_mb", "memory_limit_mb", "placement",
-    "image_switch",
+    "image_switch", "platform",
 })
+
+#: The systems a screen may be reported to show. A tuple: a provider's value may not be hashable.
+PLATFORMS = ("macos", "linux", "windows", "android")
 
 
 class BotScreenProvider(ProviderBase):
@@ -89,7 +92,9 @@ class BotScreenProvider(ProviderBase):
         Missing keys keep core's defaults: ``supported`` and ``installed`` are ``True`` (the
         provider decides what "installed" means), ``socket`` is :meth:`socket_path` while running,
         and ``geometry`` is ``bot_desktop.geometry``. ``placement`` stays ``"gateway"``; the Screen
-        pane only special-cases ``"terminal:<backend>"``.
+        pane only special-cases ``"terminal:<backend>"``. ``platform`` is the system the screen shows,
+        one of :data:`PLATFORMS`, so a client can send the right keys and scrolling; missing or any
+        other value reaches clients as unknown (``None``).
         """
 
     @abc.abstractmethod

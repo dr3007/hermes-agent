@@ -20099,6 +20099,17 @@
             ],
             "default": null
           },
+          "platform": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScreenPlatform"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "lease": {
             "$ref": "#/components/schemas/DisplayLease"
           },
@@ -20278,6 +20289,17 @@
             ],
             "default": null
           },
+          "platform": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScreenPlatform"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "lease": {
             "$ref": "#/components/schemas/DisplayLease"
           },
@@ -20434,6 +20456,17 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/DisplayImageSwitch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScreenPlatform"
               },
               {
                 "type": "null"
@@ -20635,6 +20668,17 @@
             ],
             "default": null
           },
+          "platform": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScreenPlatform"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "lease": {
             "$ref": "#/components/schemas/DisplayLease"
           },
@@ -20820,6 +20864,17 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/DisplayImageSwitch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScreenPlatform"
               },
               {
                 "type": "null"
@@ -41702,6 +41757,17 @@
         ],
         "title": "RuntimeDescribeResult",
         "type": "object"
+      },
+      "ScreenPlatform": {
+        "description": "The system a screen shows, so a client can send the right keys and scrolling.",
+        "enum": [
+          "macos",
+          "linux",
+          "windows",
+          "android"
+        ],
+        "title": "ScreenPlatform",
+        "type": "string"
       },
       "SecretRequestParams": {
         "additionalProperties": false,

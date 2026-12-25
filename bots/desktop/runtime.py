@@ -33,7 +33,7 @@ from typing import Any, Callable, Dict, Optional
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
 from bots.desktop import lease, placement, resources, screen_registry
-from bots.desktop.screen_provider import STATUS_FIELDS
+from bots.desktop.screen_provider import PLATFORMS, STATUS_FIELDS
 
 
 def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
@@ -150,6 +150,7 @@ class DesktopStatus:
     memory_limit_mb: Optional[int] = None
     placement: str = "gateway"  # "gateway" | "terminal:<backend>" — where Xvnc runs
     image_switch: Optional[dict[str, object]] = None  # pending default-image switch the pane can approve
+    platform: Optional[str] = None  # the system the screen shows (screen_provider.PLATFORMS); None = unknown
 
     def as_dict(self) -> dict[str, object]:
         return dict(self.__dict__)
@@ -711,6 +712,7 @@ def _core_status(profile: Optional[str]) -> DesktopStatus:
         blocker=None if running or missing or not is_supported_host() else resources.memory_blocker(mem),
         memory_available_mb=mem.available_mb,
         memory_limit_mb=mem.limit_mb,
+        platform="linux" if is_supported_host() else None,
     )
 
 
@@ -760,6 +762,7 @@ def _sandbox_status(profile: Optional[str], where) -> DesktopStatus:
         memory_limit_mb=None,
         placement=f"{placement.TERMINAL}:{where.backend}",
         image_switch=image_switch,
+        platform="linux",
     )
 
 
@@ -864,6 +867,8 @@ def _from_provider(screen, profile: Optional[str]) -> DesktopStatus:
         }
         fields.update(values)
         fields["running"] = running
+        if fields.get("platform") not in PLATFORMS:
+            fields["platform"] = None
         return DesktopStatus(**fields)
     except Exception as exc:
         logger.warning("Bot Screen provider '%s' failed status(): %s", getattr(provider, "name", "?"), exc,

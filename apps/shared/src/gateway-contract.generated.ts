@@ -1553,6 +1553,7 @@ export interface DisplayStatus {
   memory_limit_mb?: number | null
   placement?: string
   image_switch?: DisplayImageSwitch | null
+  platform?: ScreenPlatform | null
   lease: DisplayLease
   profile_key: string
 }
@@ -1562,6 +1563,8 @@ export interface DisplayImageSwitch {
   target_image: string
   containers: number
 }
+/** The system a screen shows, so a client can send the right keys and scrolling. */
+export type ScreenPlatform = 'macos' | 'linux' | 'windows' | 'android'
 /** ``bots/desktop/lease.py::Lease`` as clients may see it: the holder's viewer id is a capability and never leaves the gateway; ``viewer_hash`` lets the holder recognise itself. */
 export interface DisplayLease {
   holder: LeaseHolder
@@ -1598,6 +1601,7 @@ export interface DisplayStopResult {
   memory_limit_mb?: number | null
   placement?: string
   image_switch?: DisplayImageSwitch | null
+  platform?: ScreenPlatform | null
   lease: DisplayLease
   profile_key: string
   stopped: boolean
@@ -1623,6 +1627,7 @@ export interface DisplayObserveResult {
   memory_limit_mb?: number | null
   placement?: string
   image_switch?: DisplayImageSwitch | null
+  platform?: ScreenPlatform | null
   lease: DisplayLease
   profile_key: string
   ticket: string
@@ -1650,6 +1655,7 @@ export interface DisplaySwitchSandboxImageResult {
   memory_limit_mb?: number | null
   placement?: string
   image_switch?: DisplayImageSwitch | null
+  platform?: ScreenPlatform | null
   lease: DisplayLease
   profile_key: string
   docker_image: string
@@ -6644,6 +6650,7 @@ export interface DisplayStatusPayload {
   memory_limit_mb?: number | null
   placement?: string
   image_switch?: DisplayImageSwitch | null
+  platform?: ScreenPlatform | null
   lease: DisplayLease
   profile_key: string
 }

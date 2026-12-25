@@ -739,6 +739,52 @@ def test_status_never_raises_for_a_broken_provider(home, breakage):
         assert (st.supported, st.running) == (False, False) and st.blocker
 
 
+def _reporting(home, **extra):
+    fake = FakeScreen(serves=(home,), running=True, sid="host")
+    fake.status = lambda profile_key: {"running": True, **extra}  # type: ignore[method-assign]
+    return fake
+
+
+@pytest.mark.parametrize("platform", ["macos", "linux", "windows", "android"])
+def test_clients_learn_which_system_a_providers_screen_shows(home, platform):
+    from tui_gateway import server
+
+    with registered(_reporting(home, platform=platform)):
+        reply = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "display.status", "params": {}})
+    assert (reply["result"]["running"], reply["result"]["platform"]) == (True, platform)
+
+
+@pytest.mark.parametrize("extra", [{}, {"platform": None}, {"platform": "darwin"}, {"platform": ""},
+                                   {"platform": ["macos"]}, {"platform": 5}], ids=str)
+def test_a_platform_core_does_not_know_is_unknown_and_never_costs_the_screen(home, extra):
+    """It only tells a client which keys to send, so a wrong value must not take the screen away."""
+    from tui_gateway import server
+
+    with registered(_reporting(home, **extra)):
+        reply = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "display.status", "params": {}})
+    assert (reply["result"]["running"], reply["result"]["platform"]) == (True, None)
+
+
+@pytest.mark.parametrize(("host_has_screens", "platform"), [(True, "linux"), (False, None)])
+def test_cores_own_screen_is_linux_and_a_host_without_one_names_nothing(home, monkeypatch, host_has_screens, platform):
+    monkeypatch.setattr(runtime, "is_supported_host", lambda: host_has_screens)
+    assert runtime.status().platform == platform
+
+
+def test_a_failing_providers_screen_names_no_platform(home):
+    fake = FakeScreen(serves=(home,), running=True)
+    fake.status_error = RuntimeError("driver died")
+    with registered(fake):
+        assert runtime.status().platform is None
+
+
+def test_the_wire_and_the_provider_contract_name_the_same_platforms():
+    from bots.desktop.screen_provider import PLATFORMS
+    from tui_gateway.contracts.display import ScreenPlatform
+
+    assert set(PLATFORMS) == {p.value for p in ScreenPlatform}
+
+
 def test_status_says_why_a_move_is_refused_and_does_not_hide_the_hold(home):
     fake = FakeScreen(serves=(home,), sid="vm1")
     with registered(fake):
